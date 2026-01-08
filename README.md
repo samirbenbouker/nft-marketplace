@@ -1,158 +1,287 @@
-# NFT Marketplace 
+# 🛒 NFT Marketplace (ERC721) — Fixed-Price Listings with ERC20 Payments
 
-The final project for the Cyfrin Web3 Full Stack crash course, where we introduce:
+## 📌 Overview
 
-1. Indexing (rindexer)
-2. Fleek CLI
-4. Compliance Engine
-5. USDC payment
-6. Gashawk
+`NftMarketplace` is a minimal, decentralized **fixed-price NFT marketplace** for **ERC721 tokens**, where sellers can list NFTs and buyers can purchase them using a specified **ERC20 payment token** (e.g., WETH, USDC, etc.).
 
-A full-stack NFT marketplace with listing, buying, and compliance features built with Next.js, TypeScript, and Wagmi.
+Key characteristics:
 
-# STARTING CODEBASE!
+* **Listing / cancel / update / buy** flows
+* Uses **SafeERC20** for robust ERC20 transfers
+* Uses a **pull-over-push** payout pattern via `withdrawProceeds()`
+* Protected against reentrancy with **ReentrancyGuard**
+* Designed for simplicity (no bids/offers, no auctions)
 
-We will need to implement:
-- Update the home page
-  - Add all recently listed NFTs
-  - Indexer
-- Compliance Engine
+---
 
-If you wish to see what the final product looks like, head over to the `main` branch!
+## 🧱 Tech Stack & Standards
 
+* Solidity `^0.8.19`
+* OpenZeppelin:
 
-# Table of Contents
+  * `IERC721`
+  * `IERC20`
+  * `SafeERC20`
+  * `ReentrancyGuard`
 
-- [NFT Marketplace](#nft-marketplace)
-- [STARTING CODEBASE!](#starting-codebase)
-- [Table of Contents](#table-of-contents)
-- [Getting Started](#getting-started)
-  - [Requirements](#requirements)
-    - [Environment Variables](#environment-variables)
-  - [Setup](#setup)
-    - [Add Anvil to your metamask](#add-anvil-to-your-metamask)
-    - [Add Anvil accounts to your Metamask](#add-anvil-accounts-to-your-metamask)
-    - [Docker .env](#docker-env)
-  - [Running the Application](#running-the-application)
-- [Database Reset](#database-reset)
-- [Features](#features)
-- [Addresses for testing](#addresses-for-testing)
+---
 
-# Getting Started
+## 🧠 High-Level Architecture
 
-## Requirements
+### Core Concepts
 
-- [node](https://nodejs.org/en/download)
-    - You'll know you've installed it right if you can run `node --version` and get a response like `v18.0.0`
-- [pnpm](https://pnpm.io/)
-    - You'll know you've installed it right if you can run `pnpm --version` and get a response like `8.0.0`
-- [git](https://git-scm.com/downloads)
-    - You'll know you've installed it right if you can run `git --version` and get a response like `git version 2.33.0`
-- [foundry/anvil](https://book.getfoundry.sh/)
-    - You'll know you've installed it right if you can run `anvil --version` and get a response like `anvil Version: 1.0.0-stable`
-- [docker](https://www.docker.com/get-started/)
-    - You'll know you've installed it right if you can run `docker --version` and get a response like `Docker version 27.4.0, build bde2b89`
-- [rindexer](https://github.com/joshstevens19/rindexer)
-    - ou'll know you've installed it right if you can run `rindexer --version` and get a response like `rindexer 0.15.2`
+* **Listings:** stored per `(nftAddress, tokenId)`
+* **Payment Token:** an ERC20 used for purchases
+* **Proceeds:** tracked per seller and withdrawn later
 
-### Environment Variables
+### Storage Layout
 
-Create a `.env.local` file with the following environment variables:
-
-```
-NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID=your_project_id
-GRAPHQL_API_URL=http://localhost:3001/graphql
-ENABLE_COMPLIANCE_CHECK=false
-CIRCLE_API_KEY=TEST_API_KEY
+```solidity
+IERC20 private s_paymentToken;
+mapping(address => mapping(uint256 => Listing)) private s_listings;
+mapping(address => uint256) private s_proceeds;
 ```
 
-- `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`: Get this from [WalletConnect Cloud](https://cloud.walletconnect.com/)
-- `GRAPHQL_API_URL`: Points to your local indexer GraphQL endpoint
-- `ENABLE_COMPLIANCE_CHECK`: To enable compliance checks, set this to `true`. If you set this to false, you don't need the `CIRCLE_API_KEY`
-- `CIRCLE_API_KEY`: Get this from [Circle Developer Portal](https://console.circle.com/api-keys)
+* `s_listings[nft][tokenId]` → current listing `{price, seller}`
+* `s_proceeds[seller]` → escrowed sale revenue for the seller (withdrawal-based)
 
-## Setup
+---
 
-```bash
-git clone https://github.com/cyfrin/ts-nft-marketplace-cu
-cd nft-marketplace
-pnpm install
+## 🧾 Listing Model
+
+### `Listing` struct
+
+```solidity
+struct Listing {
+    uint256 price;
+    address seller;
+}
 ```
 
-### Add Anvil to your metamask
+A listing exists when:
 
-Add the following network to your metamask:
-- Name: Anvil
-- RPC URL: http://127.0.0.1:8545
-- Chain ID: 31337
-- Currency Symbol: ETH
+* `listing.price > 0`
 
-### Add Anvil accounts to your Metamask
+---
 
-```
-Private Keys
-==================
+## 🔐 Errors & Safety Checks
 
-(0) 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80 # This one
-(9) 0x2a871d0798f97d79848a013d4936a73bf4cc922c825d33c1cf7073dff6d409c6 # This one
-```
+The contract uses **custom errors** (gas efficient, clear intent):
 
-Add private keys `0` and `9` to your Metamask, these will have NFTs already loaded when you run `pnpm anvil` later. 
+* `AlreadyListed(nft, tokenId)`
+* `NotListed(nft, tokenId)`
+* `NotOwner()`
+* `NotApprovedForMarketplace()`
+* `PriceMustBeAboveZero()`
+* `NoProceeds()`
 
-### Docker .env
+---
 
-For working with a postgres DB, add a `.env` file to `./marketplaceIndexer/.env`:
+## ✅ Core Functions
 
-```
-DATABASE_URL=postgresql://postgres:rindexer@localhost:5440/postgres
-POSTGRES_PASSWORD=rindexer
+### 1) Deploying the Marketplace
+
+```solidity
+constructor(address paymentToken)
 ```
 
-This will work with the default commands we run below. If you wish to change your database, you may change your endpoints.
+* Sets the ERC20 token used for purchases.
+* ⚠️ Note: Not all ERC20 tokens behave safely—this is why `SafeERC20` is used.
 
-## Running the Application
+---
 
-The application requires three components running in parallel:
+### 2) Listing an NFT
 
-- Local Ethereum blockchain (anvil), this will come with some blockchain state already loaded. Including contracts, tokens, and NFTs in the accounts you added to Metamask above.
-- Blockchain indexer
-- Next.js application
-
-```bash
-pnpm anvil
-pnpm indexer
-pnpm run dev
+```solidity
+function listItem(address nftAddress, uint256 tokenId, uint256 price)
 ```
 
-In your Metamask now, select account 0 which you imported from the step above, and add the following NFT with tokenID 0:
+**Requirements**
 
+* Not already listed (`notListed`)
+* Caller is owner (`isOwner`)
+* `price > 0`
+* NFT approved for this marketplace:
+
+  ```solidity
+  nft.getApproved(tokenId) == address(this)
+  ```
+
+**Effects**
+
+* Stores listing in `s_listings`
+* Emits:
+
+  * `ItemListed(seller, nftAddress, tokenId, price)`
+
+**Why approval matters**
+The marketplace must be authorized to transfer the NFT on sale.
+
+---
+
+### 3) Canceling a Listing
+
+```solidity
+function cancelListing(address nftAddress, uint256 tokenId)
 ```
-0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0
+
+**Requirements**
+
+* Caller is owner
+* Item is currently listed
+
+**Effects**
+
+* Deletes listing
+* Emits `ItemCanceled`
+
+---
+
+### 4) Buying a Listed NFT
+
+```solidity
+function buyItem(address nftAddress, uint256 tokenId)
 ```
 
-You should see the NFT in your metamask. Note: This will only work while `pnpm anvil` is running!
+**Requirements**
 
-# Database Reset
-If you need to reset the indexer database:
+* Item must be listed
+* `nonReentrant` protection
 
-```bash
-pnpm run reset-indexer
+**Effects (important order)**
+
+1. Reads listing into memory
+2. Increases seller proceeds:
+
+   ```solidity
+   s_proceeds[seller] += price;
+   ```
+3. Deletes listing (prevents double-buy)
+4. Transfers ERC20 from buyer to marketplace:
+
+   ```solidity
+   safeTransferFrom(buyer, address(this), price)
+   ```
+5. Transfers NFT from seller to buyer:
+
+   ```solidity
+   safeTransferFrom(seller, buyer, tokenId)
+   ```
+6. Emits `ItemBought`
+
+✅ **Pattern used:** **Pull-over-Push Payments**
+Instead of sending payment directly to seller during `buyItem`, the contract credits `s_proceeds` and the seller withdraws later.
+
+This reduces risk from:
+
+* reverting fallback functions
+* unexpected recipient behavior
+
+---
+
+### 5) Updating a Listing
+
+```solidity
+function updateListing(address nftAddress, uint256 tokenId, uint256 newPrice)
 ```
 
-This will stop the indexer, remove the volume, and restart it.
+**Requirements**
 
-# Features
+* Must be listed
+* Caller is owner
+* `newPrice > 0`
+* `nonReentrant`
 
-- NFT Minting: Create new NFTs with the CakeNFT contract
-- NFT Listing: List your NFTs for sale on the marketplace
-- NFT Buying: Purchase NFTs that others have listed
-- Recently Listed NFTs: View the most recent NFTs available for purchase
-- Address Compliance: Integrated with Circle's compliance API to screen addresses
-- Wallet Integration: Connect with MetaMask, Rainbow, and other wallets via WalletConnect
+**Effects**
 
-# Addresses for testing
+* Updates price in storage
+* Emits `ItemListed` again (same event reused for updates)
 
-- usdc: "0x5FbDB2315678afecb367f032d93F642f64180aa3"
-- nftMarketplace: "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
-- cakeNft: "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0"
-- moodNft: "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9"
+---
+
+### 6) Withdrawing Proceeds
+
+```solidity
+function withdrawProceeds()
+```
+
+**Requirements**
+
+* Caller must have proceeds > 0
+
+**Effects**
+
+* Sets proceeds to `0` first (**CEI pattern**)
+* Transfers payment token to seller with `SafeERC20.safeTransfer`
+
+✅ This avoids reentrancy issues and ensures safe payout logic.
+
+---
+
+## 🔎 View Functions (Getters)
+
+* `getListing(nftAddress, tokenId)` → returns listing data
+* `getProceeds(seller)` → returns withdrawable balance
+* `getPaymentToken()` → returns ERC20 payment token address
+
+---
+
+## 🔐 Key Design Patterns
+
+### 1) Pull-over-Push Payments
+
+Sellers withdraw later via `withdrawProceeds()` instead of receiving payment immediately.
+
+### 2) Reentrancy Protection
+
+`buyItem()` and `updateListing()` use `nonReentrant`.
+
+### 3) Checks-Effects-Interactions (CEI)
+
+State is updated before performing external calls, especially in withdrawals.
+
+### 4) Explicit Ownership + Approval Checks
+
+* Only NFT owners can list/cancel/update.
+* NFT must explicitly approve marketplace.
+
+### 5) SafeERC20 Compatibility Layer
+
+Uses `SafeERC20` to handle ERC20 tokens that:
+
+* don’t return booleans
+* behave non-standardly
+
+---
+
+## ⚠️ Known Limitations / Notes
+
+* No offer/bid system (fixed-price only)
+* No royalty support (EIP-2981 not implemented)
+* Approval check uses `getApproved(tokenId)` (single approval).
+  If users use `setApprovalForAll`, you may want to also support `isApprovedForAll`.
+* `buyItem()` is marked `payable` but does not use `msg.value` (not harmful, but unnecessary)
+
+---
+
+## 🧪 Suggested Test Coverage (if you’re adding tests)
+
+**Listing**
+
+* Reverts if price is 0
+* Reverts if not owner
+* Reverts if not approved
+* Stores listing correctly + emits event
+
+**Buying**
+
+* Transfers ERC20 correctly
+* Transfers NFT correctly
+* Deletes listing
+* Credits proceeds properly
+* Prevents reentrancy / double buys
+
+**Withdraw**
+
+* Reverts on 0 proceeds
+* Transfers exact proceeds and resets balance
